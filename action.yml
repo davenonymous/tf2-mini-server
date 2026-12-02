@@ -42,6 +42,9 @@ inputs:
   env:
     description: Further environment variables, one VAR=value per line
     default: ""
+  volumes:
+    description: Lines "host path => container path" bind-mounted into the server; a missing host directory is created with mode 1777
+    default: ""
   rcon-password:
     description: RCON password; empty for a random one, masked in the log
     default: ""
@@ -132,6 +135,7 @@ runs:
         IN_PLUGINS: ${{ inputs.plugins }}
         IN_FILES: ${{ inputs.files }}
         IN_ENV: ${{ inputs.env }}
+        IN_VOLUMES: ${{ inputs.volumes }}
         IN_RCON_PASSWORD: ${{ inputs.rcon-password }}
         IN_PORT: ${{ inputs.port }}
         IN_CLIENT_PORT: ${{ inputs.client-port }}
@@ -176,6 +180,23 @@ runs:
           esac
           create_args+=(-e "${line}")
         done <<<"${IN_ENV}"
+        # Bind mounts, for example a directory several servers share. The
+        # server runs as uid 1000, the runner as another user: a host
+        # directory the action creates is writable for everyone.
+        while IFS= read -r line; do
+          line=$(trim "${line}")
+          [ -n "${line}" ] || continue
+          [[ "${line}" == *" => "* ]] || fail "volumes line is not 'host path => container path': '${line}'"
+          host_path=$(trim "${line%% => *}")
+          container_path=$(trim "${line#* => }")
+          [[ "${container_path}" == /* && "${container_path}/" != */../* ]] \
+            || fail "volumes: the container path must be absolute without '..': '${container_path}'"
+          [[ "${host_path}${container_path}" != *:* ]] || fail "volumes: paths must not contain ':': '${line}'"
+          if [ ! -e "${host_path}" ]; then
+            mkdir -p "${host_path}" && chmod 1777 "${host_path}" || fail "volumes: cannot create '${host_path}'"
+          fi
+          create_args+=(-v "$(realpath "${host_path}"):${container_path}")
+        done <<<"${IN_VOLUMES}"
         create_args+=(
           -e "PORT=${IN_PORT}" -e "CLIENT_PORT=${IN_CLIENT_PORT}"
           -e "STEAM_PORT=${IN_STEAM_PORT}" -e "STV_PORT=${IN_STV_PORT}"

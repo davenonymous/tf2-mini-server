@@ -41,6 +41,7 @@ steps:
 | `plugins` | | Globs of `.smx` files, separated by spaces or lines, copied to `tf/addons/sourcemod/plugins` |
 | `files` | | Lines `host path => server path`; the server path is relative to `/home/tf2/server`. Files or directories |
 | `env` | | Further environment variables of the image, one `VAR=value` per line. The ports, `RCON_PASSWORD` and `EXTRA_MAPS` have their own inputs |
+| `volumes` | | Lines `host path => container path`, bind-mounted into the server; the container path is absolute. A missing host directory is created with mode 1777, as the server runs as uid 1000. Several servers of a job can share a directory this way |
 | `rcon-password` | | RCON password; empty for a random one. Masked in the log either way |
 | `port` | `27015` | Game and RCON port (`PORT`) |
 | `client-port` | `27016` | `CLIENT_PORT` |
@@ -96,7 +97,7 @@ server log when it fails because of the server.
 | `rcon <command...>` | Runs an RCON command and prints the answer |
 | `map <map> [--timeout S]` | Downloads the map from FastDL if the server does not have it, changes to it and waits until it is loaded (default 120 s) |
 | `plugin <file.smx...>` | Copies the plugins in and reloads them, or loads them if they are not loaded; fails if SourceMod cannot load one |
-| `reset` | Replaces the container with a fresh one with the same settings, then waits. The fresh server has the action's plugins and files, the plugins added with `tfmini plugin` and all maps downloaded so far (without downloading them again) |
+| `reset` | Replaces the container with a fresh one with the same settings, then waits. The fresh server has the action's plugins, files and volumes, the plugins added with `tfmini plugin` and all maps downloaded so far (without downloading them again) |
 | `logs` | Prints the server log |
 | `stop` | Removes the container |
 
