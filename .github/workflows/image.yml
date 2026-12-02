@@ -1,0 +1,89 @@
+# Copyright 2026 davenonymous
+#
+# Builds the image, runs the smoke test and pushes it to
+# ghcr.io/<owner>/tf2-mini-server as "latest" and as the date of the build,
+# with a zstd-compressed layer (pulling needs Docker 23 or newer).
+# The daily run builds only when melkortf published a new base image (a TF2
+# update or a new SourceMod) since the last push; pushes to main and manual
+# runs always build.
+name: image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  BASE: ghcr.io/melkortf/tf2-sourcemod/i386:latest
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # Before the lookup below, so that it can read the label of the
+      # published image whether the package is private or public.
+      - name: Log in to ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Resolve the base image and decide whether to build
+        id: base
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tf2-mini-server"
+          digest=$(docker buildx imagetools inspect "${BASE}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          pinned="${BASE%:*}@${digest}"
+          published=$(docker buildx imagetools inspect "${image}:latest" \
+            --format '{{index .Image.Config.Labels "org.opencontainers.image.base.name"}}' 2>/dev/null || true)
+          build=true
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] && [ "${published}" = "${pinned}" ]; then
+            build=false
+            echo "Base image unchanged since the last push (${pinned})."
+          fi
+          {
+            echo "image=${image}"
+            echo "pinned=${pinned}"
+            echo "build=${build}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Build
+        if: steps.base.outputs.build == 'true'
+        run: docker build --build-arg BASE_IMAGE="${{ steps.base.outputs.pinned }}" -t tf2-mini-server:latest .
+
+      # The smoke test compares the image's configuration with the base image's,
+      # which must be in the local image store; the build does not put it there.
+      - name: Pull the base image
+        if: steps.base.outputs.build == 'true'
+        run: docker pull "${{ steps.base.outputs.pinned }}"
+
+      # The runner has no other test server, so the test uses the default ports.
+      - name: Smoke test
+        if: steps.base.outputs.build == 'true'
+        env:
+          PORT_BASE: 27015
+        run: test/smoke.sh tf2-mini-server:latest "${{ steps.base.outputs.pinned }}"
+
+      - name: Size
+        if: steps.base.outputs.build == 'true'
+        run: |
+          docker image ls tf2-mini-server:latest
+          echo "compressed: $(docker save tf2-mini-server:latest | gzip -1 | wc -c | numfmt --to=iec)"
+
+      # skopeo (preinstalled on the runner) pushes the layer zstd-compressed,
+      # which is smaller and much faster to unpack than the gzip layer docker
+      # push would send. It reads the credentials of the docker login above.
+      - name: Push
+        if: steps.base.outputs.build == 'true' && github.event_name != 'pull_request'
+        run: |
+          image="${{ steps.base.outputs.image }}"
+          for tag in latest "$(date -u +%Y%m%d)"; do
+            skopeo copy --format oci --dest-compress-format zstd \
+              docker-daemon:tf2-mini-server:latest "docker://${image}:${tag}"
+          done
